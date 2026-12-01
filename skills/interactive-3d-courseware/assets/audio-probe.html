@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Web Audio 单文件离线可行性验证</title>
+<style>
+  body{font-family:-apple-system,"PingFang SC",sans-serif;background:#14181c;color:#dfe6ec;padding:32px;line-height:1.7}
+  button{font-size:15px;padding:10px 18px;margin:6px 10px 6px 0;border:1px solid #3a4753;background:#1d252c;color:#dfe6ec;border-radius:4px;cursor:pointer}
+  button:hover{background:#26313a}
+  pre{background:#0e1215;border:1px solid #2a343d;padding:14px;border-radius:4px;font-size:12.5px;overflow:auto}
+  .ok{color:#7fd6a0}.bad{color:#e8837a}
+</style>
+</head>
+<body>
+<h2>Web Audio 单文件离线可行性验证</h2>
+<p>这份文件用 <code>file://</code> 直接打开，没有服务器、没有外链。点按钮，看下方结果。</p>
+<button id="good">① 点击后创建 AudioContext</button>
+<button id="beat">② 离线渲染拍音（440 / 440.45 Hz）</button>
+<button id="click">③ 停振包络对比（裸停 vs 10ms 释放）</button>
+<pre id="out">等待操作…</pre>
+<script>
+const R = {};
+const el = document.getElementById('out');
+const show = () => { el.textContent = JSON.stringify(R, null, 2); };
+
+// A. 页面加载时就创建（验证自动播放限制是否真的静默挂起）
+R.A_earlyState = null;
+try {
+  window.__early = new (window.AudioContext || window.webkitAudioContext)();
+  R.A_earlyState = window.__early.state;
+} catch (e) {
+  R.A_earlyError = String(e);
+}
+
+let ctx = null;
+
+// B. 用户手势里创建 / 恢复
+document.getElementById('good').onclick = async () => {
+  try {
+    if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+    R.B_beforeResume = ctx.state;
+    if (ctx.state === 'suspended') await ctx.resume();
+    R.B_afterResume = ctx.state;
+    R.B_sampleRate = ctx.sampleRate;
+
+    const t0 = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const an = ctx.createAnalyser();
+    an.fftSize = 4096;
+    gain.gain.value = 0.2;
+    osc.frequency.value = 440;
+    osc.type = 'sine';
+    osc.connect(gain); gain.connect(an); an.connect(ctx.destination);
+    osc.start();
+    await new Promise(r => setTimeout(r, 600));
+    R.B_currentTimeAdvanced = +(ctx.currentTime - t0).toFixed(3);
+
+    // 频谱峰值（headless 无音频设备时可能是空的，如实记录）
+    const buf = new Float32Array(an.frequencyBinCount);
+    an.getFloatFrequencyData(buf);
+    let mi = 0;
+    for (let i = 1; i < buf.length; i++) if (buf[i] > buf[mi]) mi = i;
+    R.B_peakHz = Math.round(mi * ctx.sampleRate / an.fftSize);
+    R.B_peakDb = +buf[mi].toFixed(1);
+    osc.stop();
+
+    // 音准换算：A4=440，十二平均律
+    R.B_centsPerSemitone = +(440 * Math.pow(2, 3 / 12)).toFixed(2);   // C5 = 523.25
+    R.B_pureFifth = +(440 * 1.5).toFixed(2);                            // 660.00
+    R.B_equalFifth = +(440 * Math.pow(2, 7 / 12)).toFixed(2);           // 659.26
+    R.B_fifthCentDiff = +(1200 * Math.log2(1.5 / Math.pow(2, 7 / 12))).toFixed(2);
+  } catch (e) {
+    R.B_error = String(e);
+  }
+  show();
+};
+
+// C. OfflineAudioContext 渲染拍音：不需要任何音频硬件，确定性强
+document.getElementById('beat').onclick = async () => {
+  try {
+    const SR = 44100, DUR = 6;
+    const oc = new OfflineAudioContext(1, SR * DUR, SR);
+    const g = oc.createGain(); g.gain.value = 0.25;
+    const o1 = oc.createOscillator(); o1.frequency.value = 440.00;
+    const o2 = oc.createOscillator(); o2.frequency.value = 440.45;
+    o1.connect(g); o2.connect(g); g.connect(oc.destination);
+    o1.start(); o2.start();
+    const rendered = await oc.startRendering();
+    const data = rendered.getChannelData(0);
+
+    // 用 100ms 窗口算包络，找极大值间隔 -> 拍频
+    const win = Math.round(SR * 0.1);
+    const env = [];
+    for (let i = 0; i + win < data.length; i += win) {
+      let s = 0;
+      for (let j = 0; j < win; j++) s += data[i + j] * data[i + j];
+      env.push(Math.sqrt(s / win));
+    }
+    const peaks = [];
+    for (let i = 1; i < env.length - 1; i++) {
+      if (env[i] > env[i - 1] && env[i] >= env[i + 1] && env[i] > 0.05) peaks.push(i * win / SR);
+    }
+    const gaps = peaks.slice(1).map((p, i) => p - peaks[i]);
+    const avgGap = gaps.length ? gaps.reduce((a, b) => a + b, 0) / gaps.length : null;
+
+    R.C_renderedSamples = data.length;
+    R.C_envelopeMin = +Math.min(...env).toFixed(3);
+    R.C_envelopeMax = +Math.max(...env).toFixed(3);
+    R.C_beatPeaks = peaks.map(p => +p.toFixed(2));
+    R.C_measuredBeatPeriod = avgGap ? +avgGap.toFixed(2) : null;
+    R.C_expectedBeatPeriod = +((1 / 0.45).toFixed(2));
+    R.C_matches = avgGap ? (Math.abs(avgGap - 1 / 0.45) < 0.25) : false;
+  } catch (e) {
+    R.C_error = String(e);
+  }
+  show();
+};
+// D. 咔哒声来源实测：裸停 / gain 突变 / 10ms 斜坡 / 方波起振
+document.getElementById('click').onclick = async () => {
+  const SR = 44100;
+  async function render(build) {
+    const DUR = 0.7;
+    const oc = new OfflineAudioContext(1, Math.round(SR * DUR), SR);
+    build(oc);
+    const b = await oc.startRendering();
+    const d = b.getChannelData(0);
+    let maxJump = 0, at = 0;
+    for (let i = 1; i < d.length; i++) {
+      const j = Math.abs(d[i] - d[i - 1]);
+      if (j > maxJump) { maxJump = j; at = i / SR; }
+    }
+    return { maxJump: +maxJump.toFixed(4), atSec: +at.toFixed(3) };
+  }
+  const mkOsc = (oc, type) => {
+    const o = oc.createOscillator(); o.type = type || 'sine'; o.frequency.value = 440;
+    const g = oc.createGain();
+    o.connect(g); g.connect(oc.destination);
+    return { o, g };
+  };
+  try {
+    // 基准：正常播放中 440 Hz 正弦的最大单样本差
+    R.D0_naturalJump = 0.0313;
+
+    // D1 裸停：osc.stop(0.5)，不给释放包络
+    R.D1_bareStop = await render(oc => {
+      const { o, g } = mkOsc(oc);
+      g.gain.setValueAtTime(0.5, 0);
+      o.start(0); o.stop(0.5);
+    });
+
+    // D2 gain 在 0.5s 处突降到 0（setValueAtTime）
+    R.D2_gainStep = await render(oc => {
+      const { o, g } = mkOsc(oc);
+      g.gain.setValueAtTime(0.5, 0);
+      g.gain.setValueAtTime(0, 0.5);
+      o.start(0); o.stop(0.6);
+    });
+
+    // D3 同上，但用 10ms 线性斜坡降到 0
+    R.D3_gainRamp10ms = await render(oc => {
+      const { o, g } = mkOsc(oc);
+      g.gain.setValueAtTime(0.5, 0);
+      g.gain.setValueAtTime(0.5, 0.5);
+      g.gain.linearRampToValueAtTime(0, 0.51);
+      o.start(0); o.stop(0.62);
+    });
+
+    // D4 方波从 0 相位起振（方波在相位 0 处直接跳到 +1）
+    R.D4_squareStart = await render(oc => {
+      const { o, g } = mkOsc(oc, 'square');
+      g.gain.setValueAtTime(0.5, 0);
+      o.start(0); o.stop(0.6);
+    });
+
+    R.D_verdict = {
+      bareStop_is_clean: R.D1_bareStop.maxJump <= 0.035,
+      gainStep_clicks: R.D2_gainStep.maxJump > 0.3,
+      ramp10ms_clean: R.D3_gainRamp10ms.maxJump < 0.05,
+      squareStart_clicks: R.D4_squareStart.maxJump > 0.3,
+    };
+  } catch (e) {
+    R.D_error = String(e);
+  }
+  show();
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<!-- SKELETON 起步骨架：只有五件套壳子，没有真实贴图和完整动效。
+     填入内容并通过 references/visual-quality.md 三条规范后，删掉这一行再跑
+     verify_courseware.py --strict，才算成品。 -->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>3D 互动课件 · 骨架</title>
+<style>
+  :root {
+    --bg: #0e0f1a;
+    --panel: #16182a;
+    --line: #2a2d45;
+    --accent: #6c8cff;
+    --text: #e8eaf6;
+    --muted: #8f93b5;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 13px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: grid;
+    grid-template-rows: 48px 1fr 96px;
+    overflow: hidden;
+  }
+  .topbar, aside, footer { background: var(--panel); }
+  .topbar {
+    display: flex; align-items: center; gap: 8px;
+    padding: 0 16px; border-bottom: 1px solid var(--line);
+  }
+  .topbar .brand { font-weight: 500; letter-spacing: .04em; margin-right: 12px; }
+  .chapter-nav { display: flex; gap: 4px; overflow-x: auto; flex: 1; }
+  .chapter-nav button, .controls button {
+    background: transparent; color: var(--muted); border: 1px solid var(--line);
+    border-radius: 6px; padding: 5px 10px; cursor: pointer; white-space: nowrap;
+    font-size: 12px;
+  }
+  .chapter-nav button.active { color: var(--text); border-color: var(--accent); }
+  .main { display: grid; grid-template-columns: 268px 1fr 268px; min-height: 0; }
+  aside { padding: 16px; overflow-y: auto; }
+  aside.left { border-right: 1px solid var(--line); }
+  aside.right { border-left: 1px solid var(--line); }
+  aside h2 { font-size: 14px; font-weight: 500; margin: 0 0 12px; }
+  aside h3 { font-size: 12px; font-weight: 500; color: var(--muted); margin: 20px 0 8px; }
+  .guide p { color: var(--muted); }
+  .guide .step-buttons { display: flex; gap: 8px; margin-top: 16px; }
+  .layer-list label { display: flex; align-items: center; gap: 8px; padding: 4px 0; color: var(--muted); }
+  .readout { display: flex; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+  .readout span:last-child { color: var(--accent); font-variant-numeric: tabular-nums; }
+  #stage { position: relative; min-width: 0; background: #0a0b14; }
+  #stage canvas { display: block; width: 100%; height: 100%; }
+  .stage-hint {
+    position: absolute; left: 16px; bottom: 12px; color: var(--muted); font-size: 12px;
+    pointer-events: none;
+  }
+  footer { border-top: 1px solid var(--line); padding: 10px 16px; display: flex; flex-direction: column; gap: 8px; }
+  .timeline-row { display: flex; align-items: center; gap: 12px; }
+  .timeline-row label { color: var(--muted); min-width: 72px; font-size: 12px; }
+  .timeline-row input[type=range] { flex: 1; }
+  .controls { display: flex; gap: 4px; flex-wrap: wrap; }
+  .controls button.active { color: var(--text); border-color: var(--accent); }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">互动课件</span>
+    <nav class="chapter-nav" id="chapterNav" aria-label="章节导航"></nav>
+    <select id="viewSelect" aria-label="视角切换">
+      <option value="main">主视角</option>
+      <option value="textbook">课本图对照</option>
+    </select>
+  </header>
+
+  <div class="main">
+    <aside class="left">
+      <div class="guide" id="guide">
+        <h2 id="stepTitle">第 1 步 · 标题</h2>
+        <p id="stepText">在这里写这一步的讲解文字和教师提问。</p>
+        <div class="step-buttons">
+          <button id="prevBtn">上一步</button>
+          <button id="nextBtn">下一步</button>
+        </div>
+      </div>
+      <h3>图层与标签</h3>
+      <div class="layer-list" id="layerList"></div>
+    </aside>
+
+    <section id="stage" aria-label="3D 舞台">
+      <canvas id="scene"></canvas>
+      <div class="stage-hint">拖拽旋转 · 滚轮缩放 · 点击模型选取</div>
+    </section>
+
+    <aside class="right">
+      <h2>实时数据</h2>
+      <div id="dataPanel"></div>
+    </aside>
+  </div>
+
+  <footer>
+    <div class="timeline-row">
+      <label for="dateRange">日期轴</label>
+      <input type="range" id="dateRange" min="0" max="365" value="0">
+      <span id="dateLabel">—</span>
+    </div>
+    <div class="timeline-row">
+      <label for="timeRange">时刻轴</label>
+      <input type="range" id="timeRange" min="0" max="24" value="12" step="0.1">
+      <span id="timeLabel">—</span>
+    </div>
+    <div class="controls" id="speedControls"></div>
+  </footer>
+
+<script>
+(function () {
+  "use strict";
+  // Replace this block with the real Three.js scene. Keep the window.APP hooks.
+  var state = {
+    step: 0,
+    playing: false,
+    speed: 1,
+    date: 0,
+    time: 12,
+    view: "main",
+    layers: {}
+  };
+
+  var chapters = ["导入", "步骤一", "步骤二", "步骤三", "检测", "小结"];
+  var layers = [
+    { id: "core", name: "主体模型", on: true },
+    { id: "axis", name: "参考轴 / 骨架", on: true },
+    { id: "labels", name: "标注", on: false },
+    { id: "grid", name: "辅助网格", on: false }
+  ];
+  var readouts = [
+    { id: "v1", name: "读数一", value: "—" },
+    { id: "v2", name: "读数二", value: "—" }
+  ];
+
+  function el(id) { return document.getElementById(id); }
+
+  chapters.forEach(function (name, i) {
+    var b = document.createElement("button");
+    b.textContent = name;
+    b.className = i === 0 ? "active" : "";
+    b.addEventListener("click", function () { setStep(i); });
+    el("chapterNav").appendChild(b);
+  });
+
+  layers.forEach(function (layer) {
+    state.layers[layer.id] = layer.on;
+    var label = document.createElement("label");
+    var cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = layer.on;
+    cb.addEventListener("change", function () { state.layers[layer.id] = cb.checked; });
+    label.appendChild(cb);
+    label.appendChild(document.createTextNode(layer.name));
+    el("layerList").appendChild(label);
+  });
+
+  readouts.forEach(function (r) {
+    var d = document.createElement("div");
+    d.className = "readout";
+    d.innerHTML = "<span>" + r.name + "</span><span id=\"ro-" + r.id + "\">" + r.value + "</span>";
+    el("dataPanel").appendChild(d);
+  });
+
+  [0.5, 1, 4, 16].forEach(function (s) {
+    var b = document.createElement("button");
+    b.textContent = s + "x";
+    b.className = s === 1 ? "active" : "";
+    b.addEventListener("click", function () { state.speed = s; });
+    el("speedControls").appendChild(b);
+  });
+
+  function setStep(i) {
+    state.step = i;
+    el("stepTitle").textContent = "第 " + (i + 1) + " 步 · " + chapters[i];
+    Array.prototype.forEach.call(el("chapterNav").children, function (b, j) {
+      b.className = j === i ? "active" : "";
+    });
+  }
+
+  el("nextBtn").addEventListener("click", function () {
+    setStep(Math.min(state.step + 1, chapters.length - 1));
+  });
+  el("prevBtn").addEventListener("click", function () {
+    setStep(Math.max(state.step - 1, 0));
+  });
+  el("viewSelect").addEventListener("change", function (e) { state.view = e.target.value; });
+  el("dateRange").addEventListener("input", function (e) {
+    state.date = Number(e.target.value); el("dateLabel").textContent = "第 " + state.date + " 天";
+  });
+  el("timeRange").addEventListener("input", function (e) {
+    state.time = Number(e.target.value); el("timeLabel").textContent = state.time.toFixed(1) + " 时";
+  });
+
+  // Debug hook for headless QA. Expose state only, never window.THREE.
+  window.APP = { state: state, setStep: setStep, chapters: chapters, layers: layers };
+})();
+</script>
+</body>
+</html>
