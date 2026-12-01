@@ -121,3 +121,7 @@ Add a row to `SUBJECTS` in `scripts/build_subjects.py`, create `skills/coursewar
 ## License
 
 [MIT](LICENSE) © 2026 huanpeng69-cmyk
+
+## Acknowledgements
+
+Thanks to the folks at [linux.do](https://linux.do/) for the feedback and encouragement.

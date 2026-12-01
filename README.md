@@ -133,3 +133,7 @@ python scripts/build_subjects.py             # 只刷新头部，正文保留
 ## License
 
 [MIT](LICENSE) © 2026 huanpeng69-cmyk
+
+## 致谢
+
+感谢 [linux.do](https://linux.do/) 社区佬友们的反馈与鼓励。
